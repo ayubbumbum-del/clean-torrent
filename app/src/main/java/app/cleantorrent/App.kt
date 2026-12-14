@@ -14,8 +14,14 @@ class App : Application() {
                 "Downloads",
                 NotificationManager.IMPORTANCE_LOW
             ).apply { description = "Shows download progress" }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            val done = NotificationChannel(
+                TorrentService.DONE_CHANNEL_ID,
+                "Finished downloads",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Tells you when a download is complete" }
+            getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(channel, done))
         }
         TorrentEngine.start(this)
+        NetworkWatcher.start(this)
     }
 }

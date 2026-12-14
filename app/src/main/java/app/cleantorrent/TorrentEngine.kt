@@ -6,15 +6,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
-import org.json.JSONObject
+import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.AlertListener
+import org.libtorrent4j.ErrorCode
+import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionHandle
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
@@ -23,6 +29,13 @@ import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.TorrentStatus
+import org.libtorrent4j.Vectors
+import org.libtorrent4j.alerts.Alert
+import org.libtorrent4j.alerts.AlertType
+import org.libtorrent4j.alerts.SaveResumeDataAlert
+import org.libtorrent4j.alerts.TorrentAlert
+import org.libtorrent4j.swig.error_code
+import org.libtorrent4j.swig.libtorrent
 import org.libtorrent4j.swig.settings_pack
 import org.libtorrent4j.swig.torrent_flags_t
 import java.io.File
@@ -43,11 +56,42 @@ data class TorrentItem(
     val finished: Boolean,
     val error: String?,
     val savePath: String,
+    val addedTime: Long,
+    val sequential: Boolean,
+    val uploaded: Long,
+    val downloaded: Long,
+    val hasMetadata: Boolean,
 )
+
+data class FileEntry(
+    val index: Int,
+    val path: String,
+    val size: Long,
+    val done: Long,
+    val wanted: Boolean,
+)
+
+data class PeerEntry(
+    val ip: String,
+    val client: String,
+    val down: Int,
+    val up: Int,
+    val progress: Float,
+)
+
+data class TorrentDetails(
+    val item: TorrentItem,
+    val files: List<FileEntry>,
+    val peers: List<PeerEntry>,
+    val magnet: String,
+)
+
+/** A file inside a .torrent before it's added, for the "pick files" screen. */
+data class PreviewFile(val index: Int, val path: String, val size: Long)
 
 /**
  * Wraps libtorrent. Keeps a list of torrents in memory, refreshes it every second,
- * and remembers torrents between app restarts.
+ * and remembers torrents (and their progress) between app restarts.
  */
 object TorrentEngine {
     private const val TAG = "TorrentEngine"
@@ -56,6 +100,7 @@ object TorrentEngine {
     private val lock = Mutex()
     private var session: SessionManager? = null
     private lateinit var appDir: File
+    private lateinit var prefs: Prefs
 
     private val _torrents = MutableStateFlow<List<TorrentItem>>(emptyList())
     val torrents: StateFlow<List<TorrentItem>> = _torrents.asStateFlow()
@@ -64,26 +109,76 @@ object TorrentEngine {
     val messages: StateFlow<String?> = _messages.asStateFlow()
     fun clearMessage() { _messages.value = null }
 
-    private val stateFile get() = File(appDir, "torrents.json")
-    private val metaDir get() = File(appDir, "meta").apply { mkdirs() }
+    /** Names of torrents that just finished downloading. */
+    private val _finished = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val finished: SharedFlow<String> = _finished.asSharedFlow()
+
+    /** True while Wi-Fi-only mode is holding downloads back. */
+    private val _waitingForWifi = MutableStateFlow(false)
+    val waitingForWifi: StateFlow<Boolean> = _waitingForWifi.asStateFlow()
+
+    private val resumeDir get() = File(appDir, "resume").apply { mkdirs() }
+    private val legacyStateFile get() = File(appDir, "torrents.json")
+    private val legacyMetaDir get() = File(appDir, "meta")
+
+    private val alertListener = object : AlertListener {
+        override fun types(): IntArray = intArrayOf(
+            AlertType.SAVE_RESUME_DATA.swig(),
+            AlertType.TORRENT_FINISHED.swig(),
+            AlertType.METADATA_RECEIVED.swig(),
+        )
+
+        override fun alert(alert: Alert<*>) {
+            runCatching {
+                when (alert.type()) {
+                    AlertType.SAVE_RESUME_DATA -> {
+                        val a = alert as SaveResumeDataAlert
+                        val hash = a.handle().infoHash().toHex()
+                        val bytes = AddTorrentParams.writeResumeDataBuf(a.params())
+                        val tmp = File(resumeDir, "$hash.tmp")
+                        tmp.writeBytes(bytes)
+                        tmp.renameTo(File(resumeDir, "$hash.resume"))
+                    }
+                    AlertType.TORRENT_FINISHED -> {
+                        val h = (alert as TorrentAlert<*>).handle()
+                        h.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
+                        // Ignore the "finished" that fires right after loading an already-complete torrent.
+                        if (System.currentTimeMillis() - startedAt > 15_000) {
+                            _finished.tryEmit(h.status().name())
+                        }
+                    }
+                    AlertType.METADATA_RECEIVED -> {
+                        (alert as TorrentAlert<*>).handle().saveResumeData(TorrentHandle.SAVE_INFO_DICT)
+                    }
+                    else -> Unit
+                }
+            }.onFailure { Log.w(TAG, "alert failed", it) }
+        }
+    }
+
+    private var startedAt = 0L
 
     fun start(context: Context) {
         if (session != null) return
         appDir = context.filesDir
+        prefs = Prefs(context)
+        startedAt = System.currentTimeMillis()
         val settings = SettingsPack()
-            .setString(settings_pack.string_types.user_agent.swigValue(), "CleanTorrent/1.0")
-            .activeDownloads(4)
+            .setString(settings_pack.string_types.user_agent.swigValue(), "CleanTorrent/2.0")
+            .activeDownloads(prefs.maxActive)
         val sm = SessionManager(false)
         session = sm
+        sm.addListener(alertListener)
         scope.launch {
             lock.withLock {
                 sm.start(SessionParams(settings))
+                applySettingsLocked(sm)
                 restore(sm)
             }
             var tick = 0
             while (true) {
                 refresh()
-                if (++tick % 10 == 0) persist()
+                if (++tick % 30 == 0) saveAllResume(onlyIfNeeded = true)
                 delay(1000)
             }
         }
@@ -93,11 +188,39 @@ object TorrentEngine {
         val sm = session ?: return
         runBlocking {
             lock.withLock {
-                persistLocked(sm)
-                runCatching { sm.stop() }
+                runCatching {
+                    handles(sm).forEach { it.saveResumeData(TorrentHandle.SAVE_INFO_DICT) }
+                }
             }
+            delay(1500) // give libtorrent a moment to hand back the resume data
+            lock.withLock { runCatching { sm.stop() } }
         }
         session = null
+    }
+
+    // ---------- settings ----------
+
+    fun applySettings() {
+        scope.launch { lock.withLock { session?.let { applySettingsLocked(it) } } }
+    }
+
+    private fun applySettingsLocked(sm: SessionManager) {
+        runCatching {
+            sm.downloadRateLimit(prefs.downLimitKb * 1024)
+            sm.uploadRateLimit(prefs.upLimitKb * 1024)
+            sm.maxActiveDownloads(prefs.maxActive)
+        }.onFailure { Log.w(TAG, "settings failed", it) }
+    }
+
+    /** Called by the network watcher. */
+    fun setNetworkAllowed(allowed: Boolean) {
+        scope.launch {
+            lock.withLock {
+                val sm = session ?: return@withLock
+                _waitingForWifi.value = !allowed
+                runCatching { if (allowed) sm.resume() else sm.pause() }
+            }
+        }
     }
 
     // ---------- adding ----------
@@ -114,23 +237,30 @@ object TorrentEngine {
                 runCatching {
                     saveDir.mkdirs()
                     sm.download(link, saveDir, torrent_flags_t())
-                    persistLocked(sm)
                 }.onFailure { fail("Couldn't add magnet link", it) }
             }
             refresh()
         }
     }
 
-    fun addTorrentFile(bytes: ByteArray, saveDir: File) {
+    /** Reads the file list of a .torrent so the user can pick files before adding. */
+    fun preview(bytes: ByteArray): Pair<String, List<PreviewFile>>? = runCatching {
+        val ti = TorrentInfo(bytes)
+        val fs = ti.files()
+        ti.name() to (0 until fs.numFiles()).map { PreviewFile(it, fs.filePath(it), fs.fileSize(it)) }
+    }.getOrNull()
+
+    fun addTorrentFile(bytes: ByteArray, saveDir: File, wanted: Set<Int>? = null) {
         scope.launch {
             lock.withLock {
                 val sm = session ?: return@withLock
                 runCatching {
                     val ti = TorrentInfo(bytes)
                     saveDir.mkdirs()
-                    File(metaDir, ti.infoHash().toHex() + ".torrent").writeBytes(bytes)
-                    sm.download(ti, saveDir, null, null, null, torrent_flags_t())
-                    persistLocked(sm)
+                    val prios = wanted?.let { w ->
+                        Array(ti.numFiles()) { i -> if (i in w) Priority.DEFAULT else Priority.IGNORE }
+                    }
+                    sm.download(ti, saveDir, null, prios, null, torrent_flags_t())
                 }.onFailure { fail("Couldn't open that .torrent file", it) }
             }
             refresh()
@@ -142,12 +272,35 @@ object TorrentEngine {
     fun pause(hash: String) = withHandle(hash) { h ->
         h.unsetFlags(TorrentFlags.AUTO_MANAGED)
         h.pause()
+        h.saveResumeData()
     }
 
     fun resume(hash: String) = withHandle(hash) { h ->
         h.unsetFlags(TorrentFlags.AUTO_MANAGED)
         h.resume()
     }
+
+    fun pauseAll() = forAll { if (!isPaused(it)) { it.unsetFlags(TorrentFlags.AUTO_MANAGED); it.pause() } }
+    fun resumeAll() = forAll { if (isPaused(it)) { it.unsetFlags(TorrentFlags.AUTO_MANAGED); it.resume() } }
+
+    fun setSequential(hash: String, on: Boolean) = withHandle(hash) { h ->
+        if (on) h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) else h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        h.saveResumeData()
+    }
+
+    fun setFileWanted(hash: String, index: Int, wanted: Boolean) = withHandle(hash) { h ->
+        h.filePriority(index, if (wanted) Priority.DEFAULT else Priority.IGNORE)
+        h.saveResumeData()
+    }
+
+    fun setAllFilesWanted(hash: String, wanted: Boolean) = withHandle(hash) { h ->
+        val n = h.torrentFile()?.numFiles() ?: return@withHandle
+        h.prioritizeFiles(Array(n) { if (wanted) Priority.DEFAULT else Priority.IGNORE })
+        h.saveResumeData()
+    }
+
+    fun recheck(hash: String) = withHandle(hash) { it.forceRecheck() }
+    fun reannounce(hash: String) = withHandle(hash) { it.forceReannounce() }
 
     fun remove(hash: String, deleteFiles: Boolean) {
         scope.launch {
@@ -156,19 +309,59 @@ object TorrentEngine {
                 val h = findHandle(sm, hash) ?: return@withLock
                 runCatching {
                     if (deleteFiles) sm.remove(h, SessionHandle.DELETE_FILES) else sm.remove(h)
-                    File(metaDir, "$hash.torrent").delete()
-                    persistLocked(sm)
+                    File(resumeDir, "$hash.resume").delete()
                 }.onFailure { fail("Couldn't remove torrent", it) }
             }
             refresh()
         }
     }
 
+    /** Everything the details screen shows. */
+    suspend fun details(hash: String): TorrentDetails? = lock.withLock {
+        val sm = session ?: return@withLock null
+        val h = findHandle(sm, hash) ?: return@withLock null
+        runCatching {
+            val item = toItem(h)
+            val files = h.torrentFile()?.let { ti ->
+                val fs = ti.files()
+                val progress = h.fileProgress(TorrentHandle.PIECE_GRANULARITY)
+                val prios = h.filePriorities()
+                (0 until fs.numFiles()).map { i ->
+                    FileEntry(
+                        index = i,
+                        path = fs.filePath(i),
+                        size = fs.fileSize(i),
+                        done = progress.getOrElse(i) { 0L },
+                        wanted = prios.getOrNull(i) != Priority.IGNORE,
+                    )
+                }
+            } ?: emptyList()
+            val peers = runCatching {
+                h.peerInfo().map {
+                    PeerEntry(it.ip(), it.client().ifBlank { "Unknown" }, it.downSpeed(), it.upSpeed(), it.progress())
+                }.sortedByDescending { it.down }
+            }.getOrDefault(emptyList())
+            TorrentDetails(item, files, peers, h.makeMagnetUri())
+        }.getOrNull()
+    }
+
+    private fun isPaused(h: TorrentHandle) = h.status().flags().and_(TorrentFlags.PAUSED).non_zero()
+
     private fun withHandle(hash: String, action: (TorrentHandle) -> Unit) {
         scope.launch {
             lock.withLock {
                 val sm = session ?: return@withLock
-                findHandle(sm, hash)?.let { runCatching { action(it) } }
+                findHandle(sm, hash)?.let { h -> runCatching { action(h) }.onFailure { Log.w(TAG, "action", it) } }
+            }
+            refresh()
+        }
+    }
+
+    private fun forAll(action: (TorrentHandle) -> Unit) {
+        scope.launch {
+            lock.withLock {
+                val sm = session ?: return@withLock
+                handles(sm).forEach { h -> runCatching { action(h) } }
             }
             refresh()
         }
@@ -185,32 +378,46 @@ object TorrentEngine {
     private suspend fun refresh() {
         val list = lock.withLock {
             val sm = session ?: return
-            handles(sm).mapNotNull { h -> runCatching { toItem(h) }.getOrNull() }
+            handles(sm).mapNotNull { h ->
+                runCatching {
+                    val item = toItem(h)
+                    // "Stop when finished": don't keep uploading after the download completes.
+                    if (prefs.stopWhenDone && item.finished && !item.paused) {
+                        h.unsetFlags(TorrentFlags.AUTO_MANAGED)
+                        h.pause()
+                        item.copy(paused = true, state = "Done", upRate = 0)
+                    } else item
+                }.getOrNull()
+            }
         }
-        _torrents.value = list.sortedBy { it.name.lowercase() }
+        _torrents.value = list
     }
 
     private fun toItem(h: TorrentHandle): TorrentItem {
         val s = h.status()
         val hash = h.infoHash().toHex()
-        val paused = s.flags().and_(TorrentFlags.PAUSED).non_zero()
+        val flags = s.flags()
+        val paused = flags.and_(TorrentFlags.PAUSED).non_zero()
         val err = s.errorCode()
-        val name = s.name().ifBlank { "Getting info… ($hash)".take(40) }
-
+        val hasError = err != null && err.isError
+        val finished = s.isFinished || s.isSeeding
         val state = when {
-            err != null && err.isError -> "Error"
+            hasError -> "Error"
+            paused && finished -> "Done"
             paused -> "Paused"
+            _waitingForWifi.value -> "Waiting for Wi-Fi"
             else -> when (s.state()) {
                 TorrentStatus.State.CHECKING_FILES, TorrentStatus.State.CHECKING_RESUME_DATA -> "Checking"
                 TorrentStatus.State.DOWNLOADING_METADATA -> "Getting info"
-                TorrentStatus.State.DOWNLOADING -> "Downloading"
-                TorrentStatus.State.FINISHED, TorrentStatus.State.SEEDING -> "Done"
+                TorrentStatus.State.DOWNLOADING -> if (s.numPeers() == 0) "Looking for peers" else "Downloading"
+                TorrentStatus.State.FINISHED -> "Done"
+                TorrentStatus.State.SEEDING -> "Sharing"
                 else -> "Waiting"
             }
         }
         return TorrentItem(
             hash = hash,
-            name = name,
+            name = s.name().ifBlank { "Getting info…" },
             progress = s.progress(),
             done = s.totalWantedDone(),
             total = s.totalWanted(),
@@ -220,49 +427,59 @@ object TorrentEngine {
             seeds = s.numSeeds(),
             state = state,
             paused = paused,
-            finished = s.isFinished || s.isSeeding,
-            error = if (err != null && err.isError) err.message else null,
+            finished = finished,
+            error = if (hasError) err.message else null,
             savePath = h.savePath(),
+            addedTime = s.addedTime(),
+            sequential = flags.and_(TorrentFlags.SEQUENTIAL_DOWNLOAD).non_zero(),
+            uploaded = s.allTimeUpload(),
+            downloaded = s.allTimeDownload(),
+            hasMetadata = s.hasMetadata(),
         )
     }
 
-    private suspend fun persist() = lock.withLock { session?.let { persistLocked(it) } }
-
-    private fun persistLocked(sm: SessionManager) {
-        runCatching {
-            val arr = JSONArray()
-            handles(sm).forEach { h ->
-                val s = h.status()
-                arr.put(
-                    JSONObject()
-                        .put("hash", h.infoHash().toHex())
-                        .put("magnet", h.makeMagnetUri())
-                        .put("savePath", h.savePath())
-                        .put("paused", s.flags().and_(TorrentFlags.PAUSED).non_zero())
-                )
+    private suspend fun saveAllResume(onlyIfNeeded: Boolean) = lock.withLock {
+        val sm = session ?: return@withLock
+        handles(sm).forEach { h ->
+            runCatching {
+                if (!onlyIfNeeded || h.needSaveResumeData()) h.saveResumeData(TorrentHandle.SAVE_INFO_DICT)
             }
-            val tmp = File(appDir, "torrents.json.tmp")
-            tmp.writeText(arr.toString())
-            tmp.renameTo(stateFile)
-        }.onFailure { Log.w(TAG, "save failed", it) }
+        }
     }
 
     private fun restore(sm: SessionManager) {
-        if (!stateFile.exists()) return
-        val arr = runCatching { JSONArray(stateFile.readText()) }.getOrNull() ?: return
-        for (i in 0 until arr.length()) {
+        val sh = SessionHandle(sm.swig())
+        resumeDir.listFiles { f -> f.name.endsWith(".resume") }?.forEach { f ->
+            runCatching {
+                val ec = error_code()
+                val p = libtorrent.read_resume_data_ex(Vectors.bytes2byte_vector(f.readBytes()), ec)
+                if (ec.value() != 0) error(ec.message())
+                sh.addTorrent(AddTorrentParams(p), ErrorCode(ec))
+            }.onFailure { Log.w(TAG, "restore ${f.name} failed", it) }
+        }
+        restoreLegacy(sm)
+    }
+
+    /** Version 1 kept a simple JSON list; bring those torrents over once. */
+    private fun restoreLegacy(sm: SessionManager) {
+        val file = legacyStateFile
+        if (!file.exists()) return
+        val arr = runCatching { JSONArray(file.readText()) }.getOrNull()
+        if (arr != null) for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             runCatching {
+                val hash = o.getString("hash")
+                if (findHandle(sm, hash) != null) return@runCatching
                 val dir = File(o.getString("savePath")).apply { mkdirs() }
                 val flags = if (o.optBoolean("paused")) TorrentFlags.PAUSED else torrent_flags_t()
-                val meta = File(metaDir, o.getString("hash") + ".torrent")
-                if (meta.exists()) {
-                    sm.download(TorrentInfo(meta), dir, null, null, null, flags)
-                } else {
-                    sm.download(o.getString("magnet"), dir, flags)
-                }
-            }.onFailure { Log.w(TAG, "restore failed", it) }
+                val meta = File(legacyMetaDir, "$hash.torrent")
+                if (meta.exists()) sm.download(TorrentInfo(meta), dir, null, null, null, flags)
+                else sm.download(o.getString("magnet"), dir, flags)
+            }.onFailure { Log.w(TAG, "legacy restore failed", it) }
         }
+        file.delete()
+        legacyMetaDir.deleteRecursively()
+        handles(sm).forEach { runCatching { it.saveResumeData(TorrentHandle.SAVE_INFO_DICT) } }
     }
 
     private fun fail(msg: String, t: Throwable) {

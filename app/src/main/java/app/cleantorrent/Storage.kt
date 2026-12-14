@@ -11,9 +11,6 @@ import java.io.File
 
 /** Where downloads go, and whether we're allowed to write there. */
 object Storage {
-    private const val PREFS = "settings"
-    private const val KEY_DIR = "save_dir"
-
     fun hasFullAccess(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
@@ -34,8 +31,7 @@ object Storage {
         File(context.getExternalFilesDir(null) ?: context.filesDir, "Downloads")
 
     fun saveDir(context: Context): File {
-        val chosen = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_DIR, null)
+        val chosen = Prefs(context).saveDir
         val dir = when {
             !hasFullAccess(context) -> fallbackDir(context)
             chosen != null -> File(chosen)
@@ -46,8 +42,7 @@ object Storage {
     }
 
     fun setSaveDir(context: Context, path: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_DIR, path).apply()
+        Prefs(context).saveDir = path
     }
 
     /** Turns a folder picked in the system picker into a normal file path. */

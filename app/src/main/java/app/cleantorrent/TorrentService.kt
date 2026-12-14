@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 class TorrentService : Service() {
     companion object {
         const val CHANNEL_ID = "downloads"
+        const val DONE_CHANNEL_ID = "finished"
         private const val NOTIF_ID = 1
         const val ACTION_QUIT = "app.cleantorrent.QUIT"
 
@@ -55,11 +56,18 @@ class TorrentService : Service() {
                 .apply { setReferenceCounted(false); acquire() }
         }
         if (job == null) {
+            scope.launch {
+                TorrentEngine.finished.collect { name ->
+                    if (Prefs(this@TorrentService).notifyDone) notifyFinished(name)
+                }
+            }
             job = scope.launch {
                 TorrentEngine.torrents.collectLatest { list ->
                     val active = list.filter { !it.paused && !it.finished }
+                    val waiting = TorrentEngine.waitingForWifi.value
                     val down = list.sumOf { it.downRate.toLong() }
-                    val title = if (active.isEmpty()) "No active downloads"
+                    val title = if (waiting && active.isNotEmpty()) "Waiting for Wi-Fi"
+                    else if (active.isEmpty()) "No active downloads"
                     else "Downloading ${active.size} • ${Format.speed(down)}"
                     val text = active.firstOrNull()?.let {
                         "${it.name} — ${(it.progress * 100).toInt()}%"
@@ -93,6 +101,23 @@ class TorrentService : Service() {
             .setSilent(true)
             .addAction(0, "Quit", quit)
             .build()
+    }
+
+    private var doneId = 100
+
+    private fun notifyFinished(name: String) {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = NotificationCompat.Builder(this, DONE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Download finished")
+            .setContentText(name)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(this).notify(doneId++, n) }
     }
 
     override fun onDestroy() {
