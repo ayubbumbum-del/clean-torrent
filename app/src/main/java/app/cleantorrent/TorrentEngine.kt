@@ -197,12 +197,6 @@ object TorrentEngine {
         val err = s.errorCode()
         val name = s.name().ifBlank { "Getting info… ($hash)".take(40) }
 
-        // Keep the .torrent once we know it, so restarts don't need to fetch it again.
-        if (s.hasMetadata()) {
-            val f = File(metaDir, "$hash.torrent")
-            if (!f.exists()) h.torrentFile()?.let { ti -> runCatching { f.writeBytes(ti.bencode()) } }
-        }
-
         val state = when {
             err != null && err.isError -> "Error"
             paused -> "Paused"

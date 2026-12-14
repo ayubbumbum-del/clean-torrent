@@ -25,14 +25,28 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          else
+            # No saved key yet: make a throwaway one so the APK can still be installed.
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -storetype PKCS12 \
+              -alias cleantorrent -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android -dname "CN=Clean Torrent"
+            {
+              echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+              echo "KEYSTORE_PASSWORD=android"
+              echo "KEY_PASSWORD=android"
+              echo "KEY_ALIAS=cleantorrent"
+            } >> "$GITHUB_ENV"
           fi
 
       - name: Build
         env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          S_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          S_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          S_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -n "$S_KEYSTORE_PASSWORD" ]; then
+            export KEYSTORE_PASSWORD="$S_KEYSTORE_PASSWORD" KEY_ALIAS="$S_KEY_ALIAS" KEY_PASSWORD="$S_KEY_PASSWORD"
+          fi
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk CleanTorrent.apk
