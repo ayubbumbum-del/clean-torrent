@@ -58,6 +58,8 @@ fun SettingsScreen(activity: MainActivity, onBack: () -> Unit) {
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
     var stopWhenDone by remember { mutableStateOf(prefs.stopWhenDone) }
     var notifyDone by remember { mutableStateOf(prefs.notifyDone) }
+    var extraTrackers by remember { mutableStateOf(prefs.extraTrackers) }
+    val batteryOk = remember { activity.isBatteryUnrestricted() }
     var editLimit by remember { mutableStateOf<String?>(null) } // "down" / "up"
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -106,6 +108,17 @@ fun SettingsScreen(activity: MainActivity, onBack: () -> Unit) {
                     ClickRow("Download limit", limitText(downKb)) { editLimit = "down" }
                     ClickRow("Upload limit", limitText(upKb)) { editLimit = "up" }
                     Spacer(Modifier.height(4.dp))
+                    SwitchRow(
+                        "Find more peers",
+                        "Add extra public trackers to every torrent so more people are found (faster)",
+                        extraTrackers
+                    ) { extraTrackers = it; prefs.extraTrackers = it }
+                    if (!batteryOk) {
+                        FilledTonalButton(onClick = { activity.askBatteryUnrestricted() }, Modifier.fillMaxWidth()) {
+                            Text("Let it run freely in the background")
+                        }
+                        Hint("Stops Android from slowing downloads when the screen is off.")
+                    }
                     Text("Download at the same time: ${maxActive.roundToInt()}", style = MaterialTheme.typography.bodyMedium)
                     Slider(
                         value = maxActive,

@@ -34,6 +34,14 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("notify_done", true)
         set(v) = sp.edit().putBoolean("notify_done", v).apply()
 
+    var extraTrackers: Boolean
+        get() = sp.getBoolean("extra_trackers", true)
+        set(v) = sp.edit().putBoolean("extra_trackers", v).apply()
+
+    var batteryBannerDismissed: Boolean
+        get() = sp.getBoolean("battery_banner_dismissed", false)
+        set(v) = sp.edit().putBoolean("battery_banner_dismissed", v).apply()
+
     var sort: String
         get() = sp.getString("sort", "newest") ?: "newest"
         set(v) = sp.edit().putString("sort", v).apply()

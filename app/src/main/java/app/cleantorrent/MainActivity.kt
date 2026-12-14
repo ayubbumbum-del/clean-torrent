@@ -106,6 +106,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    fun isBatteryUnrestricted(): Boolean =
+        getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) ?: true
+
+    @android.annotation.SuppressLint("BatteryLife")
+    fun askBatteryUnrestricted() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+    }
+
     fun clipboardMagnet(): String? {
         val cm = getSystemService(ClipboardManager::class.java) ?: return null
         val text = runCatching { cm.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull() ?: return null

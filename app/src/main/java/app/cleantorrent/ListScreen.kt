@@ -104,6 +104,8 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
     val hasAccess = remember(resumeTick) { Storage.hasFullAccess(activity) }
+    val batteryOk = remember(resumeTick) { activity.isBatteryUnrestricted() }
+    var batteryDismissed by remember { mutableStateOf(prefs.batteryBannerDismissed) }
 
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); TorrentEngine.clearMessage() }
@@ -176,6 +178,12 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (!hasAccess) PermissionBanner { activity.openFileAccessSettings() }
+            if (!batteryOk && !batteryDismissed && all.isNotEmpty()) {
+                BatteryBanner(
+                    onAllow = { activity.askBatteryUnrestricted() },
+                    onDismiss = { batteryDismissed = true; prefs.batteryBannerDismissed = true }
+                )
+            }
             if (waitingWifi) InfoBanner("Wi-Fi only is on. Downloads will continue when you connect to Wi-Fi.")
 
             if (all.isNotEmpty()) {
@@ -270,6 +278,30 @@ private fun StatsBar(all: List<TorrentItem>) {
         )
         TextButton(onClick = { if (anyRunning) TorrentEngine.pauseAll() else TorrentEngine.resumeAll() }) {
             Text(if (anyRunning) "Pause all" else "Resume all")
+        }
+    }
+}
+
+@Composable
+private fun BatteryBanner(onAllow: () -> Unit, onDismiss: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Faster downloads with the screen off", fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Android slows apps down to save battery. Let Clean Torrent run freely so downloads " +
+                    "don't crawl when your phone is locked.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(8.dp))
+            Row {
+                Button(onClick = onAllow) { Text("Allow") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = onDismiss) { Text("Not now") }
+            }
         }
     }
 }

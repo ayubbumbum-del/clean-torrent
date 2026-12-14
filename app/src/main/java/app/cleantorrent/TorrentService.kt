@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.net.wifi.WifiManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -36,6 +37,7 @@ class TorrentService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,6 +56,13 @@ class TorrentService : Service() {
             wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CleanTorrent:downloads")
                 .apply { setReferenceCounted(false); acquire() }
+        }
+        if (wifiLock == null) {
+            // Stops Wi-Fi from slowing down / sleeping while the screen is off.
+            @Suppress("DEPRECATION")
+            wifiLock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CleanTorrent:wifi")
+                .apply { setReferenceCounted(false); runCatching { acquire() } }
         }
         if (job == null) {
             scope.launch {
@@ -123,6 +132,7 @@ class TorrentService : Service() {
     override fun onDestroy() {
         scope.cancel()
         wakeLock?.release()
+        runCatching { wifiLock?.release() }
         super.onDestroy()
     }
 }

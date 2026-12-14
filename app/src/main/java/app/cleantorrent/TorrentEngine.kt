@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.libtorrent4j.AddTorrentParams
 import org.libtorrent4j.AlertListener
+import org.libtorrent4j.AnnounceEntry
 import org.libtorrent4j.ErrorCode
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionHandle
@@ -157,15 +158,71 @@ object TorrentEngine {
     }
 
     private var startedAt = 0L
+    private lateinit var appContext: Context
+    /** Torrents we've already given the extra trackers to (this run). */
+    private val boosted = HashSet<String>()
+
+    private const val BOOTSTRAP =
+        "dht.libtorrent.org:25401,router.bittorrent.com:6881,router.utorrent.com:6881," +
+            "dht.transmissionbt.com:6881,dht.aelitis.com:6881"
+
+    /** Settings tuned for speed: more peers, connect faster, use every way of finding people. */
+    private fun fastSettings(): SettingsPack {
+        val sp = SettingsPack()
+        fun i(k: settings_pack.int_types, v: Int) = sp.setInteger(k.swigValue(), v)
+        fun b(k: settings_pack.bool_types, v: Boolean) = sp.setBoolean(k.swigValue(), v)
+        sp.setString(settings_pack.string_types.user_agent.swigValue(), "CleanTorrent/2.1")
+        sp.setString(settings_pack.string_types.dht_bootstrap_nodes.swigValue(), BOOTSTRAP)
+        i(settings_pack.int_types.connections_limit, 500)
+        i(settings_pack.int_types.connection_speed, 50)
+        i(settings_pack.int_types.torrent_connect_boost, 40)
+        i(settings_pack.int_types.max_peerlist_size, 5000)
+        i(settings_pack.int_types.peer_connect_timeout, 10)
+        i(settings_pack.int_types.min_reconnect_time, 20)
+        i(settings_pack.int_types.unchoke_slots_limit, 16)
+        i(settings_pack.int_types.max_out_request_queue, 1500)
+        i(settings_pack.int_types.max_allowed_in_request_queue, 2000)
+        i(settings_pack.int_types.send_buffer_watermark, 3 * 1024)
+        i(settings_pack.int_types.send_buffer_low_watermark, 1024)
+        i(settings_pack.int_types.aio_threads, 4)
+        i(settings_pack.int_types.hashing_threads, 2)
+        i(settings_pack.int_types.checking_mem_usage, 2048)
+        i(settings_pack.int_types.active_limit, 50)
+        i(settings_pack.int_types.mixed_mode_algorithm, 1) // don't throttle uTP peers
+        b(settings_pack.bool_types.announce_to_all_trackers, true)
+        b(settings_pack.bool_types.announce_to_all_tiers, true)
+        b(settings_pack.bool_types.enable_dht, true)
+        b(settings_pack.bool_types.enable_lsd, true)
+        b(settings_pack.bool_types.enable_upnp, true)
+        b(settings_pack.bool_types.enable_natpmp, true)
+        b(settings_pack.bool_types.enable_outgoing_utp, true)
+        b(settings_pack.bool_types.enable_incoming_utp, true)
+        b(settings_pack.bool_types.enable_outgoing_tcp, true)
+        b(settings_pack.bool_types.enable_incoming_tcp, true)
+        b(settings_pack.bool_types.smooth_connects, false)
+        sp.activeDownloads(prefs.maxActive)
+        return sp
+    }
+
+    /** Give a torrent the extra public trackers, once. */
+    private fun boost(h: TorrentHandle, hash: String) {
+        if (hash in boosted) return
+        boosted.add(hash)
+        if (!prefs.extraTrackers) return
+        runCatching {
+            val have = h.trackers().map { it.url() }.toHashSet()
+            Trackers.list(appContext).filter { it !in have }.forEach { h.addTracker(AnnounceEntry(it)) }
+            h.forceReannounce()
+        }.onFailure { Log.w(TAG, "boost failed", it) }
+    }
 
     fun start(context: Context) {
         if (session != null) return
         appDir = context.filesDir
+        appContext = context.applicationContext
         prefs = Prefs(context)
         startedAt = System.currentTimeMillis()
-        val settings = SettingsPack()
-            .setString(settings_pack.string_types.user_agent.swigValue(), "CleanTorrent/2.0")
-            .activeDownloads(prefs.maxActive)
+        val settings = fastSettings()
         val sm = SessionManager(false)
         session = sm
         sm.addListener(alertListener)
@@ -175,6 +232,7 @@ object TorrentEngine {
                 applySettingsLocked(sm)
                 restore(sm)
             }
+            launch { Trackers.refreshIfOld(appContext) }
             var tick = 0
             while (true) {
                 refresh()
@@ -381,6 +439,7 @@ object TorrentEngine {
             handles(sm).mapNotNull { h ->
                 runCatching {
                     val item = toItem(h)
+                    boost(h, item.hash)
                     // "Stop when finished": don't keep uploading after the download completes.
                     if (prefs.stopWhenDone && item.finished && !item.paused) {
                         h.unsetFlags(TorrentFlags.AUTO_MANAGED)
