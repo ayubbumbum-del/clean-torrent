@@ -12,9 +12,9 @@ Built with Kotlin, Jetpack Compose and [libtorrent4j](https://github.com/aldenml
 
 ## Getting the APK
 
-Every push to `main` builds the app on GitHub Actions. Open the **Actions** tab,
-pick the latest "Build APK" run, and download **CleanTorrent-apk** at the bottom.
-Unzip it and install `CleanTorrent.apk` on your phone (allow "install unknown apps"
+Every push to `main` builds the app on GitHub Actions and publishes it under
+**Releases**. On your phone, open this repo on github.com, tap **Releases**, open the
+newest one and tap `CleanTorrent.apk` to download and install it (allow "install unknown apps"
 for your browser or file manager when Android asks).
 
 ## Building yourself

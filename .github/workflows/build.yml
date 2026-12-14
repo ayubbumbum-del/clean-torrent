@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -55,3 +58,11 @@ jobs:
         with:
           name: CleanTorrent-apk
           path: CleanTorrent.apk
+
+      - name: Publish as a release (easy download on the phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Clean Torrent build ${{ github.run_number }}
+          files: CleanTorrent.apk
+          make_latest: true
