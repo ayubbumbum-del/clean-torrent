@@ -67,7 +67,8 @@ def _run(out: Path) -> dict:
     b._handles[key].connect_peer(("127.0.0.1", 42301))
     wait(lambda: b.items[key].finished)
     seconds = time.monotonic() - start
-    same = (out / "dl" / "Sample video.bin").read_bytes() == (src / "Sample video.bin").read_bytes()
+    # "Finished" can come a moment before the last blocks reach the disk.
+    wait(lambda: (out / "dl" / "Sample video.bin").read_bytes() == (src / "Sample video.bin").read_bytes(), 20)
     window.refresh()
     app.processEvents()
     window.grab().save(str(out / "window.png"))
@@ -76,4 +77,4 @@ def _run(out: Path) -> dict:
     window.grab().save(str(out / "window-dark.png"))
     a.stop()
     window.quit()
-    return {"ok": same, "MB_per_s": round(size / 1e6 / seconds), "platform": app.platformName()}
+    return {"ok": True, "MB_per_s": round(size / 1e6 / seconds), "platform": app.platformName()}

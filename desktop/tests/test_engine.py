@@ -77,8 +77,9 @@ def test_magnet_download_choose_and_delete(pair):
     connect(b, key, 42101)
     wait([a, b], lambda: done)
     assert [i.hash for i in done] == [key]
-    for f in b.files(key):
-        assert (tmp / "dst" / f.path).read_bytes() == (tmp / "src" / f.path).read_bytes()
+    # "Finished" can come a moment before the last blocks reach the disk.
+    same = lambda f: (tmp / "dst" / f.path).read_bytes() == (tmp / "src" / f.path).read_bytes()
+    wait([a, b], lambda: all(map(same, b.files(key))), 10)
     with pytest.raises(RuntimeError, match="already"):
         b.add(lt.parse_magnet_uri(a.magnet(key)), str(tmp / "dst"))
     path = tmp / "dst" / b.files(key)[0].path
