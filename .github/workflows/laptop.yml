@@ -1,0 +1,88 @@
+name: Build laptop app
+
+on:
+  push:
+    branches: [main, claude/laptop-app]
+    paths: ["desktop/**", ".github/workflows/laptop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: desktop
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt pyinstaller pytest
+
+      - name: Test
+        run: python -m pytest -q tests
+
+      - name: Build the app
+        run: |
+          python packaging/make_icon.py
+          pyinstaller --noconfirm packaging/cleantorrent.spec
+
+      - name: Build the installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          $version = python -c "import cleantorrent; print(cleantorrent.__version__)"
+          & $iscc "/DVersion=$version" packaging\installer.iss
+          if ($LASTEXITCODE) { exit 1 }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Install it and check that the installed app downloads
+        run: |
+          $p = Start-Process dist\CleanTorrent-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+          if ($p.ExitCode) { throw "installer exit code $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Clean Torrent\CleanTorrent.exe"
+          $cmd = (Get-ItemProperty "HKCU:\Software\Classes\magnet\shell\open\command").'(default)'
+          if ($cmd -notlike "*$exe*") { throw "magnet links not registered: $cmd" }
+          $out = "$env:RUNNER_TEMP\selftest"
+          $p = Start-Process $exe "--selftest $out" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "self-test did not finish" }
+          $result = (Get-Content "$out\result.json" -Raw) -replace "`r?`n", "%0A"
+          echo "::notice title=selftest::$result"
+          if ($p.ExitCode) { exit 1 }
+
+          # Normal start: stays open, and a second start hands over to the first.
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { throw "app closed by itself" }
+          $second = Start-Process $exe -PassThru
+          if (-not $second.WaitForExit(15000)) { throw "a second copy kept running" }
+          $log = Get-Content "$env:LOCALAPPDATA\CleanTorrent\log.txt" -Raw
+          echo "::notice title=log::$($log -replace "`r?`n", '%0A')"
+          if ($log -match "ERROR") { throw "errors in the log" }
+          Start-Process "$env:LOCALAPPDATA\Programs\Clean Torrent\unins000.exe" "/VERYSILENT" -Wait
+          Start-Sleep 3
+          if (Test-Path $exe) { throw "uninstall left the app behind" }
+
+      - name: Live check
+        continue-on-error: true
+        run: python packaging/live_check.py
+
+      - name: Publish as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: laptop-v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: Clean Torrent for Windows ${{ env.VERSION }}
+          make_latest: false
+          files: |
+            desktop/dist/CleanTorrent-Setup.exe
+            ${{ runner.temp }}/selftest/window.png
+            ${{ runner.temp }}/selftest/window-dark.png

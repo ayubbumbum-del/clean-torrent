@@ -1,6 +1,7 @@
 # Clean Torrent
 
-A simple torrent app for Android with no ads and no tracking.
+A simple torrent app for Android and Windows with no ads and no tracking.
+The Android app is in `app/`, the Windows app in `desktop/`.
 
 - Add magnet links (paste, or tap a magnet link in your browser) or `.torrent` files
 - See progress, speed, peers and time left
@@ -23,4 +24,18 @@ Install Android Studio (or the Android SDK + JDK 17) and run:
 
 ```
 ./gradlew assembleRelease
+```
+
+## Windows laptop app
+
+`.github/workflows/laptop.yml` builds `CleanTorrent-Setup.exe`, installs it on a clean Windows
+machine, checks that it downloads, and publishes it under **Releases**. It installs for the current
+user, so no administrator password is needed. Built with Python, Qt (PySide6) and libtorrent.
+
+To run from source, in `desktop/`:
+
+```
+pip install -r requirements.txt pytest
+python run.py
+python -m pytest tests
 ```
