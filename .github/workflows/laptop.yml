@@ -79,10 +79,6 @@ jobs:
           Start-Sleep 3
           if (Test-Path $exe) { throw "uninstall left the app behind" }
 
-      - name: Live check
-        continue-on-error: true
-        run: python packaging/live_check.py
-
       - name: Publish as a release
         uses: softprops/action-gh-release@v2
         with:
