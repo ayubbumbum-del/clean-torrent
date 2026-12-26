@@ -28,7 +28,15 @@ jobs:
       - run: pip install -r requirements.txt pyinstaller pytest
 
       - name: Test
-        run: python -m pytest -q tests
+        timeout-minutes: 5
+        run: |
+          python -m pytest -v tests -o faulthandler_timeout=60 -o faulthandler_exit_on_timeout=true 2>&1 | Tee-Object test.log
+          $code = $LASTEXITCODE
+          if ($code) {
+            $tail = (Get-Content test.log | Select-Object -Last 70) -join '%0A'
+            echo "::error title=tests::$tail"
+            exit $code
+          }
 
       - name: Build the app
         run: |
