@@ -166,8 +166,7 @@ class Engine:
         for f in self.resume_dir.glob("*.resume"):
             try:
                 params = lt.read_resume_data(f.read_bytes())
-                self._was_finished[f.stem] = False
-                self._register(self.session.add_torrent(params), restored=True)
+                self._register(self.session.add_torrent(params))
             except (OSError, RuntimeError) as e:
                 log.warning("could not restore %s: %s", f.name, e)
 
@@ -212,12 +211,10 @@ class Engine:
         self._save(h, only_if_needed=False)
         return key
 
-    def _register(self, h: lt.torrent_handle, restored: bool = False) -> None:
+    def _register(self, h: lt.torrent_handle) -> None:
         st = h.status()
         key = hash_of(st.info_hashes)
         self._handles[key] = h
-        if restored:
-            self._was_finished[key] = st.is_finished or st.is_seeding or st.progress >= 1
         if st.has_metadata:
             self._boost(h)
         elif self.prefs.extra_trackers:
@@ -355,7 +352,8 @@ class Engine:
         checking = st.state in (S.checking_files, S.checking_resume_data)
         if checking or not item.has_metadata:
             return
-        newly_done = item.finished and not self._was_finished.get(key, False)
+        # Restored torrents have no entry until their files are checked, so they don't count as new.
+        newly_done = item.finished and not self._was_finished.get(key, True)
         self._was_finished[key] = item.finished
         if newly_done:
             self.on_finished(item)
