@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QApplication
 
 from .engine import Engine
 from .prefs import Prefs
-from .window import Window, apply_theme
+from .theme import apply_theme
+from .window import Window
 
 LOCAL = {"enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False,
          "allow_multiple_connections_per_ip": True}
@@ -46,6 +47,7 @@ def _run(out: Path) -> dict:
         return Engine(out / name, prefs, LOCAL | {"listen_interfaces": f"127.0.0.1:{port}"})
 
     a, b = engine("a", 42301), engine("b", 42302)
+    apply_theme("light")
     window = Window(b, out / "settings.json")
     window.show()
 

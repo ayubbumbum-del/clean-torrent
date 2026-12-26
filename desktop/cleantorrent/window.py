@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 
 import libtorrent as lt
-from PySide6.QtCore import QByteArray, QEvent, QSettings, Qt, QTimer
+from PySide6.QtCore import QByteArray, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -16,6 +16,7 @@ from .dialogs import AddDialog, MagnetDialog, SettingsDialog
 from .engine import Engine, Item
 from .icons import app_icon, line_icon
 from .model import ADDED, FILTERS, ITEM_ROLE, NAME, PROGRESS, ProgressDelegate, TorrentFilter, TorrentModel
+from .theme import apply_theme
 
 log = logging.getLogger(__name__)
 USER = Qt.ItemDataRole.UserRole
@@ -64,8 +65,9 @@ class Window(QMainWindow):
         self._make_toolbar()
         self._make_body()
         self._make_tray()
-        self.setStyleSheet(STYLE)
-        self._tint_icons()
+        self.restyle()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(
+            lambda _: self.prefs.theme == "system" and apply_theme("system"))
 
         self._state = QSettings(str(engine.dir / "window.ini"), QSettings.Format.IniFormat)
         self.restoreGeometry(self._state.value("geometry", QByteArray()))
@@ -233,10 +235,11 @@ class Window(QMainWindow):
         for a in self._iconed:
             a.setIcon(line_icon(a.data(), color))
 
-    def changeEvent(self, e):
-        if e.type() == QEvent.Type.PaletteChange and hasattr(self, "_iconed"):
-            self._tint_icons()
-        super().changeEvent(e)
+    def restyle(self):
+        """Take on the current colours; widgets keep old ones until the style sheet is set again."""
+        self.setStyleSheet("")
+        self.setStyleSheet(STYLE)
+        self._tint_icons()
 
     # ---------- refreshing ----------
 
@@ -539,7 +542,3 @@ class Window(QMainWindow):
         self.engine.stop()
         QApplication.quit()
 
-
-def apply_theme(theme: str) -> None:
-    scheme = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}.get(theme, Qt.ColorScheme.Unknown)
-    QGuiApplication.styleHints().setColorScheme(scheme)

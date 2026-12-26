@@ -59,7 +59,7 @@ jobs:
           $exe = "$env:LOCALAPPDATA\Programs\Clean Torrent\CleanTorrent.exe"
           $cmd = (Get-ItemProperty "HKCU:\Software\Classes\magnet\shell\open\command").'(default)'
           if ($cmd -notlike "*$exe*") { throw "magnet links not registered: $cmd" }
-          $out = "$env:RUNNER_TEMP\selftest"
+          $out = "$env:RUNNER_TEMP\selftest-ии"
           $p = Start-Process $exe "--selftest $out" -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "self-test did not finish" }
           $result = (Get-Content "$out\result.json" -Raw) -replace "`r?`n", "%0A"
@@ -88,5 +88,5 @@ jobs:
           make_latest: false
           files: |
             desktop/dist/CleanTorrent-Setup.exe
-            ${{ runner.temp }}/selftest/window.png
-            ${{ runner.temp }}/selftest/window-dark.png
+            ${{ runner.temp }}/selftest-ии/window.png
+            ${{ runner.temp }}/selftest-ии/window-dark.png

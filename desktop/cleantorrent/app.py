@@ -12,7 +12,8 @@ from PySide6.QtWidgets import QApplication
 from . import system
 from .engine import Engine
 from .prefs import Prefs
-from .window import Window, apply_theme
+from .theme import apply_theme
+from .window import Window
 
 SOCKET = "CleanTorrent-single-instance"
 
