@@ -91,6 +91,7 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
     var toDelete by remember { mutableStateOf<TorrentItem?>(null) }
     var webToDelete by remember { mutableStateOf<WebDownload?>(null) }
     var web by remember { mutableStateOf<List<WebDownload>>(emptyList()) }
+    val streams by HlsDownloads.list.collectAsState()
     LaunchedEffect(Unit) {
         while (true) {
             web = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { WebDownloads.list(activity) }
@@ -139,6 +140,16 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
             }
         }
 
+    val streamsShown = streams
+        .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+        .filter {
+            when (filter) {
+                "Downloading" -> !it.finished && !it.failed
+                "Done" -> it.finished
+                "Paused" -> false
+                else -> true
+            }
+        }
     val webShown = web
         .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
         .filter {
@@ -205,7 +216,7 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
             }
             if (waitingWifi) InfoBanner("Wi-Fi only is on. Downloads will continue when you connect to Wi-Fi.")
 
-            if (all.isNotEmpty() || web.isNotEmpty()) {
+            if (all.isNotEmpty() || web.isNotEmpty() || streams.isNotEmpty()) {
                 StatsBar(all)
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp),
@@ -214,10 +225,10 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                 ) {
                     items(filters) { f ->
                         val count = when (f) {
-                            "Downloading" -> all.count { !it.finished && !it.paused } + web.count { !it.finished && !it.failed }
-                            "Done" -> all.count { it.finished } + web.count { it.finished }
+                            "Downloading" -> all.count { !it.finished && !it.paused } + web.count { !it.finished && !it.failed } + streams.count { !it.finished && !it.failed }
+                            "Done" -> all.count { it.finished } + web.count { it.finished } + streams.count { it.finished }
                             "Paused" -> all.count { it.paused && !it.finished }
-                            else -> all.size + web.size
+                            else -> all.size + web.size + streams.size
                         }
                         FilterChip(
                             selected = filter == f,
@@ -241,7 +252,7 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                 }
             }
 
-            if (shown.isEmpty() && webShown.isEmpty()) {
+            if (shown.isEmpty() && webShown.isEmpty() && streamsShown.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
@@ -263,6 +274,7 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                     contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    items(streamsShown, key = { "hls-${it.id}" }) { s -> StreamCard(activity, s) }
                     items(webShown, key = { "web-${it.id}" }) { w ->
                         WebCard(
                             w,
@@ -312,6 +324,47 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
             },
             dismissButton = { TextButton(onClick = { webToDelete = null }) { Text("Keep") } }
         )
+    }
+}
+
+@Composable
+private fun StreamCard(activity: MainActivity, s: StreamJob) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(Modifier.padding(start = 14.dp, top = 14.dp, end = 6.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(s.name, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp))
+                val c = when {
+                    s.failed -> MaterialTheme.colorScheme.error
+                    s.finished -> Color(0xFF8BC7FF)
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = c.copy(alpha = 0.18f))) {
+                    Text("Video • " + (if (s.failed) "Failed" else s.state), Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall, color = c)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.padding(end = 8.dp)) {
+                LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+            }
+            if (s.failed && s.state != "Cancelled") {
+                Text(s.state.removePrefix("Failed: "), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${(s.progress * 100).toInt()}%  •  ${Format.size(s.bytes)}",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                if (s.finished) TextButton(onClick = { Opener.openFile(activity, java.io.File(s.file)) }) { Text("Open") }
+                if (!s.finished && !s.failed) TextButton(onClick = { HlsDownloads.cancel(s.id) }) { Text("Stop") }
+                IconButton(onClick = { HlsDownloads.remove(s.id, deleteFile = !s.finished) }) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Remove")
+                }
+            }
+        }
     }
 }
 

@@ -110,6 +110,9 @@ object TorrentEngine {
     val messages: StateFlow<String?> = _messages.asStateFlow()
     fun clearMessage() { _messages.value = null }
 
+    /** Lets other downloaders (video streams) use the same "finished" notification. */
+    fun notifyFinished(name: String) { _finished.tryEmit(name) }
+
     /** Names of torrents that just finished downloading. */
     private val _finished = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val finished: SharedFlow<String> = _finished.asSharedFlow()

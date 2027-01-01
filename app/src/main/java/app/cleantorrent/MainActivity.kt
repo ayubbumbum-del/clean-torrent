@@ -117,6 +117,22 @@ class MainActivity : ComponentActivity() {
                     if (linkState.value == LinkState.Working(c.url)) handleResolved(r)
                 }
             }
+            Candidate.Kind.STREAM -> {
+                linkState.value = LinkState.Working(c.url)
+                lifecycleScope.launch {
+                    val problem = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        HlsDownloads.problemWith(c.url, pageUrl)
+                    }
+                    if (linkState.value != LinkState.Working(c.url)) return@launch
+                    if (problem != null) {
+                        linkState.value = LinkState.Result(Resolved.Failed(problem))
+                    } else {
+                        linkState.value = null
+                        HlsDownloads.start(this@MainActivity, c.url, c.name, pageUrl)
+                        Toast.makeText(this@MainActivity, "Saving video…", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             else -> {
                 linkState.value = null
                 WebDownloads.enqueue(this, c.url, fileNameFor(c), pageUrl)

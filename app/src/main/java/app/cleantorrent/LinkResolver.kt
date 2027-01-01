@@ -13,7 +13,7 @@ data class Candidate(
     val url: String,
     val name: String,
 ) {
-    enum class Kind(val label: String) { MAGNET("Magnet link"), TORRENT(".torrent file"), VIDEO("Video"), AUDIO("Audio"), IMAGE("Image"), FILE("File") }
+    enum class Kind(val label: String) { MAGNET("Magnet link"), TORRENT(".torrent file"), VIDEO("Video"), STREAM("Video (stream)"), AUDIO("Audio"), IMAGE("Image"), FILE("File") }
 }
 
 sealed class Resolved {
@@ -63,6 +63,7 @@ object LinkResolver {
 
     private fun resolveInner(url: String): Resolved {
         if (url.startsWith("magnet:", true)) return Resolved.Magnet(url)
+        if (extOf(url) == "m3u8") return streamChoice(url, url)
         if (extOf(url) in streamExt) return streamMessage()
 
         val conn = open(url)
@@ -89,7 +90,11 @@ object LinkResolver {
         }
 
         // Streams (HLS / DASH): not a single file.
-        if (ext in streamExt || mime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml")) {
+        if (ext == "m3u8" || mime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl")) {
+            conn.disconnect()
+            return streamChoice(finalUrl, url)
+        }
+        if (ext in streamExt || mime == "application/dash+xml") {
             conn.disconnect()
             return streamMessage()
         }
@@ -121,7 +126,8 @@ object LinkResolver {
                 if (u.startsWith("blob:")) sawStream = true
                 return
             }
-            if (extOf(u) in streamExt) { sawStream = true; return }
+            if (extOf(u) == "m3u8" && kind != Candidate.Kind.STREAM) { add(Candidate.Kind.STREAM, u, label ?: title); return }
+            if (extOf(u) in streamExt && kind != Candidate.Kind.STREAM) { sawStream = true; return }
             if (found.containsKey(u)) return
             val name = label?.trim()?.takeIf { it.isNotEmpty() && it.length < 120 }
                 ?: URLUtil.guessFileName(u, null, null)
@@ -159,6 +165,7 @@ object LinkResolver {
                 in audioExt -> add(Candidate.Kind.AUDIO, href, label)
                 in fileExt -> add(Candidate.Kind.FILE, href, label)
                 in imageExt -> if (a.selectFirst("img") != null) add(Candidate.Kind.IMAGE, href, label)
+                "m3u8" -> add(Candidate.Kind.STREAM, href, label ?: title)
                 in streamExt -> sawStream = true
             }
         }
@@ -168,7 +175,7 @@ object LinkResolver {
             .findAll(html).take(40).forEach { m ->
                 val u = m.value.replace("\\/", "/")
                 when (m.groupValues[1].lowercase()) {
-                    "m3u8" -> sawStream = true
+                    "m3u8" -> add(Candidate.Kind.STREAM, u, title)
                     "mp3", "m4a" -> add(Candidate.Kind.AUDIO, u, null)
                     else -> add(Candidate.Kind.VIDEO, u, null)
                 }
@@ -177,7 +184,7 @@ object LinkResolver {
         if (html.contains("widevine", true) || html.contains("playready", true) || html.contains("fairplay", true)) sawDrm = true
 
         val items = found.values
-            .sortedBy { listOf(Candidate.Kind.MAGNET, Candidate.Kind.TORRENT, Candidate.Kind.VIDEO, Candidate.Kind.AUDIO, Candidate.Kind.FILE, Candidate.Kind.IMAGE).indexOf(it.kind) }
+            .sortedBy { listOf(Candidate.Kind.MAGNET, Candidate.Kind.TORRENT, Candidate.Kind.VIDEO, Candidate.Kind.STREAM, Candidate.Kind.AUDIO, Candidate.Kind.FILE, Candidate.Kind.IMAGE).indexOf(it.kind) }
             .take(60)
 
         if (items.isNotEmpty()) return Resolved.Choices(pageUrl, title, items)
@@ -191,6 +198,11 @@ object LinkResolver {
                     "in a protected way that can't be saved. Try a direct link to the file, or a torrent/magnet link."
             )
         }
+    }
+
+    private fun streamChoice(url: String, page: String): Resolved {
+        val name = URLUtil.guessFileName(url, null, null).removeSuffix(".m3u8").removeSuffix(".bin")
+        return Resolved.Choices(page, "Video stream", listOf(Candidate(Candidate.Kind.STREAM, url, name.ifBlank { "video" })))
     }
 
     private fun streamMessage() = Resolved.Failed(
