@@ -24,6 +24,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+
+/** Where a pasted/shared web link is in being handled. */
+sealed class LinkState {
+    data class Working(val url: String) : LinkState()
+    data class Result(val resolved: Resolved) : LinkState()
+}
 
 /** A .torrent waiting for the user to pick which files to download. */
 class PendingTorrent(val bytes: ByteArray, val name: String, val files: List<PreviewFile>)
@@ -31,6 +39,7 @@ class PendingTorrent(val bytes: ByteArray, val name: String, val files: List<Pre
 class MainActivity : ComponentActivity() {
 
     val pending = mutableStateOf<PendingTorrent?>(null)
+    val linkState = mutableStateOf<LinkState?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,10 +69,72 @@ class MainActivity : ComponentActivity() {
             }
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-                Regex("magnet:\\?\\S+", RegexOption.IGNORE_CASE).find(text)?.let { addMagnet(it.value) }
+                val magnet = Regex("magnet:\\?\\S+", RegexOption.IGNORE_CASE).find(text)?.value
+                val web = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(text)?.value
+                when {
+                    magnet != null -> addMagnet(magnet)
+                    web != null -> addLink(web)
+                    else -> Toast.makeText(this, "No link found in what you shared", Toast.LENGTH_SHORT).show()
+                }
             }
         }
         intent.action = null
+    }
+
+    /** Any link: magnet, .torrent URL, direct file, or a web page to look through. */
+    fun addLink(text: String) {
+        val link = text.trim()
+        when {
+            link.startsWith("magnet:", true) -> addMagnet(link)
+            LinkResolver.looksLikeWebLink(link) -> {
+                linkState.value = LinkState.Working(link)
+                lifecycleScope.launch {
+                    val r = LinkResolver.resolve(link)
+                    // User may have cancelled while we were looking.
+                    if (linkState.value == LinkState.Working(link)) handleResolved(r)
+                }
+            }
+            else -> Toast.makeText(this, "Paste a magnet link or a web link (starting with http)", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun handleResolved(r: Resolved) {
+        when (r) {
+            is Resolved.Magnet -> { linkState.value = null; addMagnet(r.link) }
+            is Resolved.TorrentFile -> { linkState.value = null; addTorrentBytes(r.bytes) }
+            else -> linkState.value = LinkState.Result(r)
+        }
+    }
+
+    /** User picked something from a page. */
+    fun pickCandidate(pageUrl: String, c: Candidate) {
+        when (c.kind) {
+            Candidate.Kind.MAGNET -> { linkState.value = null; addMagnet(c.url) }
+            Candidate.Kind.TORRENT -> {
+                linkState.value = LinkState.Working(c.url)
+                lifecycleScope.launch {
+                    val r = LinkResolver.resolve(c.url)
+                    if (linkState.value == LinkState.Working(c.url)) handleResolved(r)
+                }
+            }
+            else -> {
+                linkState.value = null
+                WebDownloads.enqueue(this, c.url, fileNameFor(c), pageUrl)
+            }
+        }
+    }
+
+    private fun fileNameFor(c: Candidate): String {
+        val fromUrl = android.webkit.URLUtil.guessFileName(c.url, null, null)
+        val ext = LinkResolver.extOf(c.url)
+        // Prefer a readable name from the page, keeping the real file extension.
+        val nice = c.name.takeIf { it != fromUrl && ext.isNotEmpty() && !it.endsWith(".$ext", true) }
+        return if (nice != null) "$nice.$ext" else fromUrl
+    }
+
+    fun startDirect(d: Resolved.Direct) {
+        linkState.value = null
+        WebDownloads.enqueue(this, d.url, d.name, null)
     }
 
     fun addMagnet(link: String) {
@@ -76,8 +147,16 @@ class MainActivity : ComponentActivity() {
         val bytes = runCatching {
             contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull()
-        val preview = bytes?.let { TorrentEngine.preview(it) }
-        if (bytes == null || preview == null) {
+        if (bytes == null) {
+            Toast.makeText(this, "Couldn't read that .torrent file", Toast.LENGTH_LONG).show()
+            return
+        }
+        addTorrentBytes(bytes)
+    }
+
+    fun addTorrentBytes(bytes: ByteArray) {
+        val preview = TorrentEngine.preview(bytes)
+        if (preview == null) {
             Toast.makeText(this, "Couldn't read that .torrent file", Toast.LENGTH_LONG).show()
             return
         }
@@ -120,10 +199,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    fun clipboardMagnet(): String? {
+    fun clipboardLink(): String? {
         val cm = getSystemService(ClipboardManager::class.java) ?: return null
         val text = runCatching { cm.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull() ?: return null
-        return text.trim().takeIf { it.startsWith("magnet:", true) }
+        return text.trim().takeIf { it.startsWith("magnet:", true) || LinkResolver.looksLikeWebLink(it) }
     }
 }
 
@@ -167,6 +246,8 @@ private fun AppRoot(activity: MainActivity) {
             onSettings = { screen = "settings" }
         )
     }
+
+    activity.linkState.value?.let { s -> LinkDialogs(activity, s) }
 
     activity.pending.value?.let { p ->
         PickFilesDialog(

@@ -14,8 +14,8 @@ android {
         applicationId = "app.cleantorrent"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "3.0"
     }
 
     signingConfigs {
@@ -62,6 +62,7 @@ dependencies {
     implementation("org.libtorrent4j:libtorrent4j-android-arm:$libtorrentVersion")
     implementation("org.libtorrent4j:libtorrent4j-android-x86_64:$libtorrentVersion")
 
+    implementation("org.jsoup:jsoup:1.18.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

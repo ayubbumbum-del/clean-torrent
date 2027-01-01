@@ -1,5 +1,5 @@
 package app.cleantorrent
 
 object BuildConfigVersion {
-    const val name = "2.1"
+    const val name = "3.0"
 }

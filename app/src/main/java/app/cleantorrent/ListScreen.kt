@@ -89,6 +89,14 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
 
     var showAdd by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<TorrentItem?>(null) }
+    var webToDelete by remember { mutableStateOf<WebDownload?>(null) }
+    var web by remember { mutableStateOf<List<WebDownload>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            web = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { WebDownloads.list(activity) }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("All") }
@@ -128,6 +136,17 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                 "progress" -> list.sortedByDescending { it.progress }
                 "size" -> list.sortedByDescending { it.total }
                 else -> list.sortedByDescending { it.addedTime }
+            }
+        }
+
+    val webShown = web
+        .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+        .filter {
+            when (filter) {
+                "Downloading" -> !it.finished && !it.failed
+                "Done" -> it.finished
+                "Paused" -> false
+                else -> true
             }
         }
 
@@ -186,7 +205,7 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
             }
             if (waitingWifi) InfoBanner("Wi-Fi only is on. Downloads will continue when you connect to Wi-Fi.")
 
-            if (all.isNotEmpty()) {
+            if (all.isNotEmpty() || web.isNotEmpty()) {
                 StatsBar(all)
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp),
@@ -195,10 +214,10 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                 ) {
                     items(filters) { f ->
                         val count = when (f) {
-                            "Downloading" -> all.count { !it.finished && !it.paused }
-                            "Done" -> all.count { it.finished }
+                            "Downloading" -> all.count { !it.finished && !it.paused } + web.count { !it.finished && !it.failed }
+                            "Done" -> all.count { it.finished } + web.count { it.finished }
                             "Paused" -> all.count { it.paused && !it.finished }
-                            else -> all.size
+                            else -> all.size + web.size
                         }
                         FilterChip(
                             selected = filter == f,
@@ -222,16 +241,16 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                 }
             }
 
-            if (shown.isEmpty()) {
+            if (shown.isEmpty() && webShown.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            if (all.isEmpty()) "No torrents yet" else "Nothing here",
+                            if (all.isEmpty() && web.isEmpty()) "Nothing downloading yet" else "Nothing here",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            if (all.isEmpty()) "Tap Add to paste a magnet link or open a .torrent file"
+                            if (all.isEmpty() && web.isEmpty()) "Tap Add to paste a magnet link, a web link, or open a .torrent file"
                             else "Try another filter or search",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -244,6 +263,13 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
                     contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    items(webShown, key = { "web-${it.id}" }) { w ->
+                        WebCard(
+                            w,
+                            onOpen = { WebDownloads.open(activity, w.id) },
+                            onDelete = { webToDelete = w }
+                        )
+                    }
                     items(shown, key = { it.hash }) { t ->
                         TorrentCard(
                             t,
@@ -259,6 +285,78 @@ fun ListScreen(activity: MainActivity, onOpen: (String) -> Unit, onSettings: () 
 
     if (showAdd) AddDialog(activity, onDismiss = { showAdd = false })
     toDelete?.let { t -> DeleteDialog(t, onDismiss = { toDelete = null }) }
+    webToDelete?.let { w ->
+        var alsoFile by remember(w.id) { mutableStateOf(!w.finished) }
+        AlertDialog(
+            onDismissRequest = { webToDelete = null },
+            title = { Text(if (w.finished) "Remove download?" else "Cancel download?") },
+            text = {
+                Column {
+                    Text(w.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (w.finished) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.clickable { alsoFile = !alsoFile }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = alsoFile, onCheckedChange = { alsoFile = it })
+                            Spacer(Modifier.width(4.dp))
+                            Text("Also delete the file")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    WebDownloads.remove(activity, w.id, alsoFile)
+                    web = web.filter { it.id != w.id }
+                    webToDelete = null
+                }) { Text(if (w.finished) "Remove" else "Cancel download") }
+            },
+            dismissButton = { TextButton(onClick = { webToDelete = null }) { Text("Keep") } }
+        )
+    }
+}
+
+@Composable
+private fun WebCard(w: WebDownload, onOpen: () -> Unit, onDelete: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().clickable(enabled = w.finished, onClick = onOpen),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(Modifier.padding(start = 14.dp, top = 14.dp, end = 6.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    w.name, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                val c = when {
+                    w.failed -> MaterialTheme.colorScheme.error
+                    w.finished -> Color(0xFF8BC7FF)
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = c.copy(alpha = 0.18f))) {
+                    Text("Web • ${w.stateText}", Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall, color = c)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.padding(end = 8.dp)) {
+                LinearProgressIndicator(
+                    progress = { w.progress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = if (w.finished) Color(0xFF8BC7FF) else MaterialTheme.colorScheme.primary,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (w.total > 0) "${(w.progress * 100).toInt()}%  •  ${Format.size(w.done)} of ${Format.size(w.total)}"
+                    else Format.size(w.done),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (w.finished) TextButton(onClick = onOpen) { Text("Open") }
+                IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "Remove") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -417,7 +515,7 @@ fun StatusPill(t: TorrentItem) {
 
 @Composable
 private fun AddDialog(activity: MainActivity, onDismiss: () -> Unit) {
-    var link by remember { mutableStateOf(activity.clipboardMagnet() ?: "") }
+    var link by remember { mutableStateOf(activity.clipboardLink() ?: "") }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { onDismiss(); activity.addTorrentUri(uri) }
     }
@@ -429,14 +527,15 @@ private fun AddDialog(activity: MainActivity, onDismiss: () -> Unit) {
                 OutlinedTextField(
                     value = link,
                     onValueChange = { link = it },
-                    label = { Text("Magnet link") },
-                    placeholder = { Text("magnet:?xt=…") },
+                    label = { Text("Magnet or web link") },
+                    placeholder = { Text("magnet:?… or https://…") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 4
                 )
                 if (link.isBlank()) {
                     Text(
-                        "Tip: copy a magnet link first and it's pasted here for you.",
+                        "Paste a magnet link, a link to a file, or a web page with a video or file on it. " +
+                            "Tip: copy the link first and it's pasted here for you.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp)
@@ -450,7 +549,7 @@ private fun AddDialog(activity: MainActivity, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            Button(enabled = link.isNotBlank(), onClick = { activity.addMagnet(link); onDismiss() }) { Text("Add") }
+            Button(enabled = link.isNotBlank(), onClick = { activity.addLink(link); onDismiss() }) { Text("Add") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
